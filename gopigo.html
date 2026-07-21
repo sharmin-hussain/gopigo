@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>GoPiGo Control</title>
+</head>
+<body>
+
+<h1>GoPiGo Control</h1>
+<p id="connText">No status received yet</p>
+<p>Keyboard: &uarr; forward, &darr; backward, &larr; left, &rarr; right, space = stop</p>
+
+<button id="stopBtn">STOP</button>
+
+<hr>
+
+<h3>Send command</h3>
+
+<label for="commandSelect">Command:</label>
+<select id="commandSelect">
+  <option value="forward">forward</option>
+  <option value="backward">backward</option>
+  <option value="left">left (turn)</option>
+  <option value="right">right (turn)</option>
+  <option value="stop">stop</option>
+</select>
+<br><br>
+
+<button id="sendBtn">Send</button>
+
+<br><br>
+
+<label for="speedInput">Speed (50-500):</label>
+<input type="number" id="speedInput" min="50" max="500" value="200">
+<button id="setSpeedBtn">Set Speed</button>
+
+<hr>
+
+<h3>Command history</h3>
+<ul id="historyList">
+  <li>No commands sent yet.</li>
+</ul>
+
+<script>
+/* ---------------- CONFIG ---------------- */
+const CONFIG = {
+  TALKBACK_ID: "57367",
+  TALKBACK_API_KEY: "U7MGZ8VCFNLYEYN0",
+  DATA_CHANNEL_ID: "YOUR_DATA_CHANNEL_ID",              // <-- fill this in
+  DATA_CHANNEL_READ_KEY: "YOUR_DATA_CHANNEL_READ_KEY",  // <-- fill this in (Read API Key)
+  STATUS_POLL_MS: 3000,
+  STALE_AFTER_MS: 12000,
+  DEAD_AFTER_MS: 30000
+};
+
+/* ---------------- Sending commands ---------------- */
+const commandSelect = document.getElementById('commandSelect');
+const sendBtn = document.getElementById('sendBtn');
+const historyList = document.getElementById('historyList');
+let historyEmpty = true;
+
+function addHistoryEntry(cmd, status) {
+  if (historyEmpty) {
+    historyList.innerHTML = '';
+    historyEmpty = false;
+  }
+  const li = document.createElement('li');
+  const time = new Date().toLocaleTimeString();
+  li.textContent = "[" + time + "] " + cmd + " -- " + status;
+  historyList.prepend(li);
+}
+
+async function sendCommand(cmd) {
+  try {
+    await fetch("https://api.thingspeak.com/talkbacks/" + CONFIG.TALKBACK_ID + "/commands", {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        api_key: CONFIG.TALKBACK_API_KEY,
+        command_string: cmd
+      })
+    });
+    addHistoryEntry(cmd, 'queued');
+  } catch (err) {
+    addHistoryEntry(cmd, 'failed');
+  }
+}
+
+sendBtn.addEventListener('click', () => sendCommand(commandSelect.value));
+document.getElementById('stopBtn').addEventListener('click', () => sendCommand('stop'));
+
+document.getElementById('setSpeedBtn').addEventListener('click', () => {
+  const speedInput = document.getElementById('speedInput');
+  const value = Math.round(Number(speedInput.value));
+  if (!value || value < 50 || value > 500) {
+    alert('Enter a speed between 50 and 500.');
+    return;
+  }
+  sendCommand('speed_' + value);
+});
+
+/* ---------------- Keyboard controls ---------------- */
+const keyToCommand = {
+  ArrowUp: 'forward',
+  ArrowDown: 'backward',
+  ArrowLeft: 'left',
+  ArrowRight: 'right',
+  ' ': 'stop'  // spacebar
+};
+
+document.addEventListener('keydown', (e) => {
+  const cmd = keyToCommand[e.key];
+  if (!cmd) return;
+
+  // Ignore repeated keydown events fired while a key is held down --
+  // we only want ONE command per press, not a flood of the same command.
+  if (e.repeat) return;
+
+  e.preventDefault(); // stop the page itself from scrolling on arrow keys / space
+  sendCommand(cmd);
+});
+
+/* ---------------- Connection status ---------------- */
+const connText = document.getElementById('connText');
+
+let lastUpdateAt = null;
+
+async function pollStatus() {
+  try {
+    const res = await fetch(
+      "https://api.thingspeak.com/channels/" + CONFIG.DATA_CHANNEL_ID + "/feeds/last.json?api_key=" + CONFIG.DATA_CHANNEL_READ_KEY
+    );
+    const data = await res.json();
+
+    if (data && data.created_at) {
+      const createdAt = new Date(data.created_at).getTime();
+      if (createdAt !== lastUpdateAt) {
+        lastUpdateAt = createdAt;
+      }
+    }
+  } catch (err) {
+    // ignore; connText below reflects staleness
+  }
+  updateConnText();
+}
+
+function updateConnText() {
+  if (!lastUpdateAt) {
+    connText.textContent = 'No status received yet';
+    return;
+  }
+  const age = Date.now() - lastUpdateAt;
+  if (age < CONFIG.STALE_AFTER_MS) {
+    connText.textContent = "Robot active - last update " + Math.round(age / 1000) + "s ago";
+  } else if (age < CONFIG.DEAD_AFTER_MS) {
+    connText.textContent = "No update in " + Math.round(age / 1000) + "s";
+  } else {
+    connText.textContent = "Offline - last seen " + Math.round(age / 1000) + "s ago";
+  }
+}
+
+pollStatus();
+setInterval(pollStatus, CONFIG.STATUS_POLL_MS);
+setInterval(updateConnText, 1000);
+</script>
+
+</body>
+</html>
